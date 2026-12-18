@@ -1,17 +1,20 @@
-Web based menu for more controls of settings
-- like length of time for "sunrise"
-- the sunrise brightness curve
-- max and min brightness
-- multi alarms - alarms for each day of the week?
-- ways to turn of display - auto turn off after certain times or always on
+Web based menu for more controls of settings:
+- Length of time for sunrise (SUNRISE_DURATION_MINS)
+- Audio ramp length (AUDIO_RAMP_MINS)
+- Sunrise brightness curve selection and custom equations
+- Max and min brightness and volume limits
+- Multi-alarms (weekday vs weekend schedules)
+- Display sleep / auto-dim options
 
+Smart Home & IoT Dual-Role Integration:
+- Standalone Hub Mode: Clock acts as master controller for off-the-shelf generic smart bulbs (Shelly, WLED, Tuya, Hue) via direct local HTTP/REST without needing an external hub.
+- Managed Node Mode: Clock integrates into Home Assistant / MQTT / Matter; broadcasts sunrise state so any commercial smart light in the house mirrors the ramp; accepts remote alarm settings.
+- ESP-NOW peer-to-peer broadcast for ultra-low latency (<2ms) wireless daughter lamps.
+- Dual-core separation: Core 0 handles all Wi-Fi/BT networking; Core 1 handles AC zero-cross TRIAC dimming to prevent light flicker.
 
-Potential for future imporvements:
-- maybe add extra button and feature for sunset?
-- add wireless charger dock for phone to charge - magnets for allignment too
-- with the wifi and bluetooth capability add or allow smart home features
-- wifi and bluetooth capabilities host and control other things - smart home host?
-- make the switches and or buttons programmable so you can change what they do
-- support for multi coloured bulbs
-- 24 and 12 hours time modes
-- whitenoise options too
+Hardware & Feature Improvements:
+- Wireless Qi charger dock on top lid (integrated in PCB design via J13 & F2)
+- Multi-colored smart bulb / RGB ambient lighting support
+- Sunset wind-down sleep sequence mode
+- White noise / sleep sounds playback
+- 12h / 24h clock toggle

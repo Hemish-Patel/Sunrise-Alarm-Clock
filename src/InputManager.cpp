@@ -20,7 +20,8 @@
 #define ENC2_DT_PIN  13  // Rotary Enc 2 DT
 #define ENC2_SW_PIN  23  // Rotary Enc 2 Pushbutton Switch
 
-#define DEBOUNCE_DELAY_MS 40 // Debounce window for tactile pushbuttons
+#define DEBOUNCE_DELAY_MS 40   // Debounce window for tactile pushbuttons
+#define LONG_PRESS_MS     1500 // Hold duration (ms) for Encoder 2 long-press menu entry
 
 //switch 1
 #define SW1_PIN 34
@@ -29,50 +30,87 @@
 
 
 
+// Spinlock protecting ISR/main-loop encoder state on ESP32
+portMUX_TYPE InputManager::_encMux = portMUX_INITIALIZER_UNLOCKED;
+
+// 16-entry Gray-code quadrature transition table stored in DRAM for IRAM ISR safety.
+// Preserves original polarity: CW (11->01->00->10->11) = +4 -> +1 tick; CCW = -4 -> -1 tick.
+DRAM_ATTR static const int8_t QEM_TABLE[16] = {
+     0, -1,  1,  0,
+     1,  0,  0, -1,
+    -1,  0,  0,  1,
+     0,  1, -1,  0
+};
+
 // Static member variable definitions (Encoder 1)
 volatile int InputManager::_encoder1Ticks = 0;
-volatile uint8_t InputManager::_lastClk1 = HIGH;
+volatile uint8_t InputManager::_enc1State = 0;
+volatile int8_t InputManager::_enc1Accum = 0;
 
 // Static member variable definitions (Encoder 2)
 volatile int InputManager::_encoder2Ticks = 0;
-volatile uint8_t InputManager::_lastClk2 = HIGH;
+volatile uint8_t InputManager::_enc2State = 0;
+volatile int8_t InputManager::_enc2Accum = 0;
+
+/**
+ * @brief Shared Gray-code quadrature decoder invoked from encoder ISRs.
+ */
+void IRAM_ATTR InputManager::decodeEncoder(uint8_t clkPin, uint8_t dtPin,
+                                           volatile uint8_t& state,
+                                           volatile int8_t& accum,
+                                           volatile int& ticks) {
+    uint8_t cur = ((uint8_t)digitalRead(clkPin) << 1) | (uint8_t)digitalRead(dtPin);
+
+    portENTER_CRITICAL_ISR(&_encMux);
+    int8_t step = QEM_TABLE[(state << 2) | cur];
+    state = cur;
+    if (step != 0) {
+        accum += step;
+        if (accum >= 4) {
+            ticks++;
+            accum -= 4;
+        } else if (accum <= -4) {
+            ticks--;
+            accum += 4;
+        }
+    }
+    portEXIT_CRITICAL_ISR(&_encMux);
+}
 
 /**
  * @brief Hardware Interrupt Service Routine for Encoder 1.
  */
 void IRAM_ATTR InputManager::isrEncoder1() {
-    uint8_t clk = digitalRead(ENC1_CLK_PIN);
-    uint8_t dt  = digitalRead(ENC1_DT_PIN);
-
-    if (clk != _lastClk1) {
-        _lastClk1 = clk;
-        if (clk == LOW) {
-            if (dt == HIGH) {
-                _encoder1Ticks++; // Clockwise
-            } else {
-                _encoder1Ticks--; // Counter-Clockwise
-            }
-        }
-    }
+    decodeEncoder(ENC1_CLK_PIN, ENC1_DT_PIN, _enc1State, _enc1Accum, _encoder1Ticks);
 }
 
 /**
  * @brief Hardware Interrupt Service Routine for Encoder 2.
  */
 void IRAM_ATTR InputManager::isrEncoder2() {
-    uint8_t clk = digitalRead(ENC2_CLK_PIN);
-    uint8_t dt  = digitalRead(ENC2_DT_PIN);
+    decodeEncoder(ENC2_CLK_PIN, ENC2_DT_PIN, _enc2State, _enc2Accum, _encoder2Ticks);
+}
 
-    if (clk != _lastClk2) {
-        _lastClk2 = clk;
-        if (clk == LOW) {
-            if (dt == HIGH) {
-                _encoder2Ticks++; // Clockwise
-            } else {
-                _encoder2Ticks--; // Counter-Clockwise
-            }
-        }
-    }
+static void initEncoderPins(uint8_t clkPin, uint8_t dtPin, uint8_t swPin,
+                            void (*isr)(), volatile uint8_t& state,
+                            volatile int8_t& accum) {
+    pinMode(clkPin, INPUT_PULLUP);
+    pinMode(dtPin,  INPUT_PULLUP);
+    pinMode(swPin,  INPUT_PULLUP);
+
+    state = ((uint8_t)digitalRead(clkPin) << 1) | (uint8_t)digitalRead(dtPin);
+    accum = 0;
+    attachInterrupt(digitalPinToInterrupt(clkPin), isr, CHANGE);
+    attachInterrupt(digitalPinToInterrupt(dtPin),  isr, CHANGE);
+}
+
+static int consumeEncoderDelta(portMUX_TYPE& mux, volatile int& ticks, int& lastRead) {
+    portENTER_CRITICAL(&mux);
+    int currentTicks = ticks;
+    int delta = currentTicks - lastRead;
+    lastRead = currentTicks;
+    portEXIT_CRITICAL(&mux);
+    return delta;
 }
 
 InputManager::InputManager()
@@ -86,27 +124,18 @@ InputManager::InputManager()
       _btn2LastReading(HIGH),
       _btn2LastDebounceTime(0),
       _btn2ClickEvent(false),
+      _btn2PressStartTime(0),
+      _btn2LongPressTriggered(false),
+      _btn2LongPressEvent(false),
       _sw1state(false),
       _sw2state(false),
       _sw3state(false) {}
 
 void InputManager::init() {
-    // --- Configure Rotary Encoder 1 (Time Knob) ---
-    pinMode(ENC1_CLK_PIN, INPUT);
-    pinMode(ENC1_DT_PIN,  INPUT);
-    pinMode(ENC1_SW_PIN,  INPUT_PULLUP);
-
-
-    _lastClk1 = digitalRead(ENC1_CLK_PIN);
-    attachInterrupt(digitalPinToInterrupt(ENC1_CLK_PIN), isrEncoder1, CHANGE);
-
-    // --- Configure Rotary Encoder 2 (Menu Knob) ---
-    pinMode(ENC2_CLK_PIN, INPUT);
-    pinMode(ENC2_DT_PIN,  INPUT);
-    pinMode(ENC2_SW_PIN,  INPUT_PULLUP);
-
-    _lastClk2 = digitalRead(ENC2_CLK_PIN);
-    attachInterrupt(digitalPinToInterrupt(ENC2_CLK_PIN), isrEncoder2, CHANGE);
+    initEncoderPins(ENC1_CLK_PIN, ENC1_DT_PIN, ENC1_SW_PIN,
+                    isrEncoder1, _enc1State, _enc1Accum);
+    initEncoderPins(ENC2_CLK_PIN, ENC2_DT_PIN, ENC2_SW_PIN,
+                    isrEncoder2, _enc2State, _enc2Accum);
 
     // --- Configure Switches --- ///
     pinMode(SW1_PIN, INPUT);
@@ -151,7 +180,17 @@ void InputManager::update() {
 
     if ((now - _btn2LastDebounceTime) > DEBOUNCE_DELAY_MS) {
         if (reading2 && !_btn2Pressed) {
-            _btn2ClickEvent = true;
+            _btn2PressStartTime = now;
+            _btn2LongPressTriggered = false;
+        } else if (reading2 && _btn2Pressed) {
+            if (!_btn2LongPressTriggered && (now - _btn2PressStartTime >= LONG_PRESS_MS)) {
+                _btn2LongPressEvent = true;
+                _btn2LongPressTriggered = true;
+            }
+        } else if (!reading2 && _btn2Pressed) {
+            if (!_btn2LongPressTriggered) {
+                _btn2ClickEvent = true;
+            }
         }
         _btn2Pressed = reading2;
     }
@@ -166,13 +205,7 @@ void InputManager::update() {
 }
 
 int InputManager::getEncoder1Delta() {
-    noInterrupts();
-    int currentTicks = _encoder1Ticks;
-    int delta = currentTicks - _lastReadTicks1;
-    _lastReadTicks1 = currentTicks;
-    interrupts();
-
-    return delta;
+    return consumeEncoderDelta(_encMux, _encoder1Ticks, _lastReadTicks1);
 }
 
 bool InputManager::isButton1Clicked() {
@@ -184,18 +217,20 @@ bool InputManager::isButton1Clicked() {
 }
 
 int InputManager::getEncoder2Delta() {
-    noInterrupts();
-    int currentTicks = _encoder2Ticks;
-    int delta = currentTicks - _lastReadTicks2;
-    _lastReadTicks2 = currentTicks;
-    interrupts();
-
-    return delta;
+    return consumeEncoderDelta(_encMux, _encoder2Ticks, _lastReadTicks2);
 }
 
 bool InputManager::isButton2Clicked() {
     if (_btn2ClickEvent) {
         _btn2ClickEvent = false;
+        return true;
+    }
+    return false;
+}
+
+bool InputManager::isButton2LongPressed() {
+    if (_btn2LongPressEvent) {
+        _btn2LongPressEvent = false;
         return true;
     }
     return false;
@@ -215,12 +250,15 @@ bool InputManager::switchState(int switchNumber) {
 }
 
 void InputManager::clearDeltas() {
-    noInterrupts();
+    portENTER_CRITICAL(&_encMux);
     _lastReadTicks1 = _encoder1Ticks;
     _lastReadTicks2 = _encoder2Ticks;
+    _enc1Accum = 0;
+    _enc2Accum = 0;
     _btn1ClickEvent = false;
     _btn2ClickEvent = false;
-    interrupts();
+    _btn2LongPressEvent = false;
+    portEXIT_CRITICAL(&_encMux);
 }
 
 

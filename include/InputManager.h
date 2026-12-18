@@ -67,10 +67,16 @@ public:
     int getEncoder2Delta();
 
     /**
-     * @brief Checks if Encoder 2 button was clicked (pressed and released).
-     * @return true once per click event.
+     * @brief Checks if Encoder 2 button was short-clicked (released before long-press threshold).
+     * @return true once per short-click event.
      */
     bool isButton2Clicked();
+
+    /**
+     * @brief Checks if Encoder 2 button was held down for the long-press threshold (1.5s).
+     * @return true once when the long-press triggers.
+     */
+    bool isButton2LongPressed();
 
     /**
      * @brief Checks if Encoder 2 button is currently being held down.
@@ -93,13 +99,21 @@ private:
     // Static Interrupt Service Routines (ISRs stored in IRAM on ESP32)
     static void IRAM_ATTR isrEncoder1();
     static void IRAM_ATTR isrEncoder2();
+    static void IRAM_ATTR decodeEncoder(uint8_t clkPin, uint8_t dtPin,
+                                        volatile uint8_t& state,
+                                        volatile int8_t& accum,
+                                        volatile int& ticks);
 
     // Volatile state variables accessed inside ISRs
+    static portMUX_TYPE _encMux;
+
     static volatile int _encoder1Ticks;
-    static volatile uint8_t _lastClk1;
+    static volatile uint8_t _enc1State;
+    static volatile int8_t _enc1Accum;
 
     static volatile int _encoder2Ticks;
-    static volatile uint8_t _lastClk2;
+    static volatile uint8_t _enc2State;
+    static volatile int8_t _enc2Accum;
 
     // Local tracking for consumed deltas
     int _lastReadTicks1;
@@ -116,6 +130,9 @@ private:
     bool _btn2LastReading;
     uint32_t _btn2LastDebounceTime;
     bool _btn2ClickEvent;
+    uint32_t _btn2PressStartTime;
+    bool _btn2LongPressTriggered;
+    bool _btn2LongPressEvent;
 
     //Swithches 
     bool _sw1state;

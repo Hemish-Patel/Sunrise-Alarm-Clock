@@ -27,7 +27,7 @@ public:
     static const uint8_t  AUDIO_MAX_VOLUME        = 15;  // Target wake volume (DFPlayer hardware max: 30, keep <= 18 on USB)
     static const uint8_t  AUDIO_MIN_VOLUME        = 2;   // Starting whisper volume (0 - 30)
 
-    static const uint8_t  BELL_PWM_DUTY_PERCENT   = 30;  // Clapper motor PWM % (Hardware max 100%, keep 30-35% = 1.5V)
+    static const uint8_t  BELL_PWM_DUTY_PERCENT   = 75;  // Clapper motor PWM % (Hardware max 100%, keep 30-35% = 1.5V)
     static const uint32_t AUTO_SHUTOFF_MILLIS     = 5 * 60 * 1000UL; // 5 minutes max ringing/playback timeout
 
     AlarmManager();
@@ -45,6 +45,14 @@ public:
      * @return true if communication was established, false otherwise.
      */
     bool initAudio(uint8_t rxPin = 16, uint8_t txPin = 17);
+
+    /**
+     * @brief Initialize native ESP32 Sigma-Delta DAC audio output directly on a GPIO pin
+     *        using the embedded Track 2 birdsong loop stored in Flash (no DFPlayer needed).
+     * @param speakerPin GPIO pin wired (via 100-330 ohm resistor) to the speaker (Default: GPIO 18).
+     * @return true once hardware timer and Sigma-Delta DAC are configured.
+     */
+    bool initDirectAudio(uint8_t speakerPin = 18);
 
     /**
      * @brief Non-blocking state update method. Must be called regularly in loop().
@@ -117,19 +125,30 @@ public:
     bool isAudioConnected() const { return _audioConnected; }
     bool isAudioActive() const { return _audioActive; }
 
+    /**
+     * @brief Actively pings the DFPlayer Mini over UART2 (GPIO 16/17) to verify
+     *        bidirectional communication even if the MicroSD card is blank or empty.
+     * @return true if the DFPlayer chip responded over UART, false on timeout.
+     */
+    bool runAudioDiagnostics();
+
 private:
     // Bell motor members
     uint8_t _bellPin;
     bool _bellActive;
     bool _burstState;
+    bool _kickstarting;
     uint32_t _lastCadenceMillis;
     uint8_t _dutyPercent;
 
-    const uint32_t BURST_DURATION_MS = 2000; // 2 seconds ringing burst
-    const uint32_t PAUSE_DURATION_MS = 1000; // 1 second rest pause
+    const uint32_t BURST_DURATION_MS = 2000;     // 2 seconds ringing burst
+    const uint32_t PAUSE_DURATION_MS = 1000;     // 1 second rest pause
+    const uint32_t KICKSTART_DURATION_MS = 80;   // 80ms high-torque breakaway pulse
+    const uint8_t KICKSTART_DUTY_PERCENT = 80;   // 80% PWM during kickstart
 
     // Audio members
     DFRobotDFPlayerMini _dfplayer;
+    bool _directAudioMode;
     bool _audioConnected;
     bool _audioActive;
     bool _loopAudio;
